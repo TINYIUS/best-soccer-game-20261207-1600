@@ -6,7 +6,7 @@
 // ?seed=N fixes the match's randomness. ?shot=start|play|goal|end (with
 // &seed=N) stages that scene instead of running the loop, paints it twice and
 // sets window.__shotReady for a screenshot.
-import { BEST_KEY, PLAYER, STEP } from './config.js';
+import { BEST_KEY, PITCH, PLAYER, STEP } from './config.js';
 import { createRandom } from './random.js';
 import { createAudio } from './audio.js';
 import {
@@ -63,7 +63,7 @@ function runShot(name) {
   const scene = stageShot(name, world);
   let painted = 0;
   function paint() {
-    renderer.draw(world.state, scene.screen, scene.best, { shotPower: 0, controlled: null });
+    renderer.draw(world.state, scene.screen, scene.best, { shotPower: 0, controlled: null, difficulty: world.state.difficulty });
     painted += 1;
     if (painted < 2) requestAnimationFrame(paint);
     else window.__shotReady = true;
@@ -80,16 +80,45 @@ function runGame() {
   let shotCharge = 0;
   let charging = false;
   let human = { move: { x: 0, y: 0 }, sprint: false, pass: false, passPoint: null, shoot: null };
+  /** 'amateur' or 'pro'; 1 / 2 on the title screen switches it. */
+  let difficulty = 'pro';
+  let lastPassAt = 0;
+  let overtimeAnnounced = false;
+
+  /** A through ball: into the space ahead of the furthest-forward teammate. */
+  function throughPoint() {
+    const mates = world.teamPlayers(0).filter((p) => p.role !== 'GK');
+    if (mates.length === 0) return null;
+    const furthest = mates.reduce((a, b) => (b.x > a.x ? b : a));
+    return {
+      x: Math.min(furthest.x + 70, PITCH.x + PITCH.width - 30),
+      y: furthest.y,
+    };
+  }
+
+  function setDifficulty(name) {
+    difficulty = name;
+    world.setDifficulty(name);
+    announce(name === 'amateur' ? 'Difficulty: Amateur — a gentler game.' : 'Difficulty: Pro — the full match.');
+  }
+
+  window.addEventListener('keydown', (event) => {
+    if (screen !== SCREEN_TITLE || event.repeat) return;
+    if (event.code === 'Digit1') setDifficulty('amateur');
+    else if (event.code === 'Digit2') setDifficulty('pro');
+  });
 
   function announce(message) {
     status.textContent = message;
   }
 
   function startGame() {
+    world.setDifficulty(difficulty);
     world.reset();
     input.takeActions(); // the click that started us is not a pass
     shotCharge = 0;
     charging = false;
+    overtimeAnnounced = false;
     screen = SCREEN_PLAY;
     audio.unlock();
     audio.whistle(1);
@@ -126,8 +155,14 @@ function runGame() {
     }
     if (screen === SCREEN_PLAY) {
       if (actions & ACTION_PASS) {
+        const now = performance.now();
+        const gap = now - lastPassAt;
+        lastPassAt = now;
+        // Double-tap Space (or double-click) plays a through ball into the
+        // space ahead of the furthest-forward teammate; a single tap passes
+        // to the best mate in the steering direction, or toward the click.
+        human.passPoint = gap < 350 ? throughPoint() : input.takeClickPass();
         human.pass = true;
-        human.passPoint = input.takeClickPass();
       }
       if (actions & ACTION_SHOOT_PRESS) {
         charging = true;
@@ -159,6 +194,11 @@ function runGame() {
     human.pass = false;
     human.passPoint = null;
     human.shoot = null;
+    if (world.state.overtime && !overtimeAnnounced) {
+      overtimeAnnounced = true;
+      audio.whistle(2);
+      announce('Golden goal — next goal wins!');
+    }
     if (events & EVENT_GOAL) {
       audio.goalCheer();
       const scorer = world.state.celebrationTeam === 0 ? 'Ember Foxes' : 'Azure Herons';
@@ -190,6 +230,7 @@ function runGame() {
     const extras = {
       shotPower: charging ? Math.min(1, 0.25 + shotCharge / PLAYER.shootChargeMax) : 0,
       controlled: world.controlledPlayer(),
+      difficulty,
     };
     renderer.draw(world.state, screen, best, extras);
   }
