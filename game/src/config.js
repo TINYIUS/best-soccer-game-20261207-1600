@@ -13,6 +13,8 @@ export const STEP = 1 / 60;
 
 /** A full match lasts two real minutes; the clock counts down to full time. */
 export const MATCH_SECONDS = 120;
+/** Golden-goal overtime when the match is tied at full time: next goal wins. */
+export const GOLDEN_GOAL_SECONDS = 60;
 /** Seconds the GOAL! banner and crowd celebration last before the kick-off. */
 export const CELEBRATION_SECONDS = 2.6;
 /** Seconds the ball sits dead for a throw-in / goal kick / corner before play resumes. */
@@ -83,7 +85,9 @@ export const TEAMS = [
 ];
 
 export const PALETTE = {
-  backdrop: '#0d1a12',
+  backdrop: '#0a140f',
+  skyTop: '#0a1a2e',
+  skyBottom: '#0d1a12',
   stand: '#16241c',
   standEdge: '#223528',
   pitchA: '#3da35d',
@@ -98,6 +102,15 @@ export const PALETTE = {
   gold: '#ffd23f',
   hud: 'rgba(10, 18, 13, 0.82)',
   hudEdge: 'rgba(255,255,255,0.16)',
+  flood: 'rgba(255, 244, 200, 0.55)',
+  floodCore: 'rgba(255, 250, 220, 0.9)',
+};
+
+/** Difficulty tuning: Amateur is a gentler game (slower AI, shakier keeper),
+ * Pro is the v1 behaviour. The title screen switches between them. */
+export const DIFFICULTY = {
+  amateur: { label: 'AMATEUR', pace: 0.9, keeperError: 150, shootRange: 300, diveDist: 460 },
+  pro: { label: 'PRO', pace: 1.0, keeperError: 70, shootRange: 360, diveDist: 560 },
 };
 
 export const FONT = 'system-ui, -apple-system, "Segoe UI", sans-serif';
