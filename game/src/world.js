@@ -5,6 +5,7 @@ import {
   BALL,
   CELEBRATION_SECONDS,
   GOAL,
+  GOLDEN_GOAL_SECONDS,
   MATCH_SECONDS,
   PITCH,
   PLAYER,
@@ -102,7 +103,31 @@ export function createWorld(random) {
     controlledId: null,
     kickoffTeam: 0,
     message: '',
+    /** Golden-goal overtime: tied at full time, next goal wins. */
+    overtime: false,
+    goldenGoalDecided: false,
+    /** Match events for the on-screen feed: { minute, text }, newest last. */
+    events: [],
+    /** 'amateur' | 'pro'; the AI reads it, the title screen sets it. */
+    difficulty: 'pro',
   };
+
+  /** Elapsed match seconds, counting the two minutes plus any overtime. */
+  function elapsedSeconds() {
+    return state.overtime ? MATCH_SECONDS + (GOLDEN_GOAL_SECONDS - state.clock) : MATCH_SECONDS - state.clock;
+  }
+
+  function pushEvent(text) {
+    const minute = Math.floor(elapsedSeconds() / 60) + 1;
+    const last = state.events[state.events.length - 1];
+    if (last && last.text === text) return; // never repeat the same line twice running
+    state.events.push({ minute, text });
+    if (state.events.length > 5) state.events.shift();
+  }
+
+  function setDifficulty(name) {
+    state.difficulty = name === 'amateur' ? 'amateur' : 'pro';
+  }
 
   function allPlayers() {
     return state.players;
@@ -204,6 +229,8 @@ export function createWorld(random) {
     state.ball.vx = 0;
     state.ball.vy = 0;
     state.ball.vz = 0;
+    pushEvent(`GOAL — ${TEAMS[teamId].name} ${state.score[0]}–${state.score[1]}`);
+    if (state.overtime) state.goldenGoalDecided = true; // golden goal: the match ends here
     return EVENT_GOAL;
   }
 
@@ -227,9 +254,9 @@ export function createWorld(random) {
     takerPlayer.vy = 0;
   }
 
-  function movePlayer(p, move, sprint, dt, hustle) {
+  function movePlayer(p, move, sprint, dt, hustle, pace) {
     const tired = p.stamina < PLAYER.tiredBelow;
-    let speed = PLAYER.baseSpeed * (0.7 + 0.3 * (p.stamina / 100));
+    let speed = PLAYER.baseSpeed * (0.7 + 0.3 * (p.stamina / 100)) * (pace ?? 1);
     if (hustle) speed *= 1.15; // pressing a carrier gets a step on them
     if (sprint && !tired && (move.x !== 0 || move.y !== 0)) {
       speed *= PLAYER.sprintMultiplier;
@@ -376,6 +403,7 @@ export function createWorld(random) {
       p.passCooldown = p.role === 'GK' ? 0 : 0.45;
       if (gkSave && speed > BALL.trapSpeed) {
         state.message = `${p.name} saves it!`;
+        pushEvent(`${p.name} saves it!`);
       }
     } else if (speed < 520) {
       // A hard pass the receiver mistimes: cushion it and it stays loose nearby.
@@ -420,6 +448,7 @@ export function createWorld(random) {
           p.tackleTimer = 0;
           p.tackleCooldown = PLAYER.tackleCooldown;
           state.message = `${p.name} wins it back!`;
+          pushEvent(`${p.name} wins it back!`);
         }
       } else {
         p.tackleTimer = 0;
@@ -451,7 +480,10 @@ export function createWorld(random) {
       startRestart(spot.kind, spot.taker, spot.x, spot.y);
       return EVENT_WHISTLE;
     }
-    if (ev & EVENT_POST) state.message = 'Off the woodwork!';
+    if (ev & EVENT_POST) {
+      state.message = 'Off the woodwork!';
+      pushEvent('Off the woodwork!');
+    }
     return EVENT_NONE;
   }
 
@@ -491,6 +523,9 @@ export function createWorld(random) {
     state.crowd = 0.25;
     state.crowdTarget = 0.25;
     state.kickoffTeam = 0;
+    state.overtime = false;
+    state.goldenGoalDecided = false;
+    state.events = [];
     placeForKickoff(0);
   }
 
@@ -507,6 +542,11 @@ export function createWorld(random) {
       state.phaseTimer -= dt;
       if (state.phaseTimer <= 0) {
         if (state.phase === PHASE_CELEBRATION) {
+          if (state.goldenGoalDecided) {
+            state.phase = PHASE_FULL_TIME;
+            state.phaseTimer = 0;
+            return EVENT_FULL_TIME;
+          }
           placeForKickoff(state.celebrationTeam === 0 ? 1 : 0);
         } else if (state.phase === PHASE_RESTART) {
           state.phase = PHASE_PLAY;
@@ -518,7 +558,7 @@ export function createWorld(random) {
       // Players still drift to their spots during a dead ball.
       for (const p of state.players) {
         const intent = decideAi(state, p, dt);
-        movePlayer(p, intent.move, false, dt);
+        movePlayer(p, intent.move, false, dt, false, intent.pace);
       }
       updateCrowd(dt);
       return event;
@@ -530,6 +570,15 @@ export function createWorld(random) {
     state.possessionTime[state.possession] += dt;
     if (state.clock <= 0) {
       state.clock = 0;
+      if (state.score[0] === state.score[1] && !state.overtime) {
+        // Tied at full time: golden-goal overtime, next goal wins.
+        state.overtime = true;
+        state.clock = GOLDEN_GOAL_SECONDS;
+        state.message = 'Golden goal — next goal wins!';
+        pushEvent('Golden goal — next goal wins!');
+        placeForKickoff(0);
+        return EVENT_WHISTLE;
+      }
       state.phase = PHASE_FULL_TIME;
       state.phaseTimer = 0;
       return EVENT_FULL_TIME;
@@ -556,7 +605,7 @@ export function createWorld(random) {
           if (doShoot(p, intent.shootPower, intent.shootAimY)) event |= EVENT_KICK;
         }
       }
-      movePlayer(p, intent.move, intent.sprint, dt, intent.hustle);
+      movePlayer(p, intent.move, intent.sprint, dt, intent.hustle, intent.pace);
     }
 
     const ballEvent = updateBall(dt);
@@ -577,6 +626,7 @@ export function createWorld(random) {
     step,
     doPass,
     doShoot,
+    setDifficulty,
     controlledPlayer,
     teamPlayers,
     goalFor,
