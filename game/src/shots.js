@@ -3,7 +3,8 @@
 // by a simple autopilot for the human side (chase the ball, pass when pressed,
 // shoot in range), so the frame is what a short game really looks like and
 // the same seed always gives the same frame.
-import { STEP } from './config.js';
+import { PITCH, STEP } from './config.js';
+import { BALL_FREE } from './physics.js';
 import { PHASE_CELEBRATION, PHASE_FULL_TIME, PHASE_PLAY } from './world.js';
 import { SCREEN_OVER, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
 
@@ -93,10 +94,35 @@ export function stageShot(name, world) {
     return { screen: SCREEN_TITLE, best: 'Foxes 2 — 1 Herons' };
   }
   if (name === 'play') {
-    runSeconds(world, PLAY_SECONDS);
-    // A celebration is a fine game moment but a poor cover: wait it out.
-    for (let i = 0; i < 240 && world.state.phase === PHASE_CELEBRATION; i += 1) {
-      world.step(STEP, autopilot(world));
+    // The cover frame: a real shot flying at the Herons' goal, keeper
+    // reacting — not just open play. Fall back to open play if no shot
+    // comes inside the window.
+    let staged = false;
+    for (let t = 0; t < 45; t += STEP) {
+      const human = autopilot(world);
+      world.step(STEP, human);
+      const ball = world.state.ball;
+      const speed = Math.hypot(ball.vx, ball.vy);
+      if (
+        ball.status === BALL_FREE &&
+        speed > 500 &&
+        ball.vx > 0 &&
+        ball.x > PITCH.x + PITCH.width * 0.66 &&
+        world.state.phase === PHASE_PLAY
+      ) {
+        // Let the ball fly a little further into the frame.
+        for (let i = 0; i < 9; i += 1) world.step(STEP, autopilot(world));
+        staged = true;
+        break;
+      }
+      if (world.state.phase === PHASE_FULL_TIME) break;
+    }
+    if (!staged) {
+      runSeconds(world, PLAY_SECONDS);
+      // A celebration is a fine game moment but a poor cover: wait it out.
+      for (let i = 0; i < 240 && world.state.phase === PHASE_CELEBRATION; i += 1) {
+        world.step(STEP, autopilot(world));
+      }
     }
     return { screen: SCREEN_PLAY, best: 'Foxes 2 — 1 Herons' };
   }
