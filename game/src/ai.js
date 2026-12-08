@@ -2,8 +2,19 @@
 // to pass, when to shoot, and how the goalkeeper reads a shot. Each decision
 // is a small rule over the match state, so a move is shaped by the ball, the
 // goal and the nearest opponent rather than by chasing the ball blindly.
-import { GOAL, PITCH, PLAYER } from './config.js';
+import { DIFFICULTY, GOAL, PITCH, PLAYER } from './config.js';
 import { BALL_FREE, defendGoalCentre, goalCentre } from './physics.js';
+
+/** The difficulty tuning for this match (amateur is gentler, pro is v1). */
+function diff(state) {
+  return DIFFICULTY[state.difficulty] ?? DIFFICULTY.pro;
+}
+
+/** True when this team is losing with the clock nearly gone: chase the game. */
+function chasingLate(state, teamId) {
+  const losing = state.score[teamId] < state.score[1 - teamId];
+  return losing && state.clock < 30;
+}
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -22,7 +33,8 @@ function defensiveSpot(state, p) {
   const ball = state.ball;
   const anchorX = p.homeX;
   const anchorY = p.homeY;
-  const shift = 0.35;
+  // Chasing late: the whole shape pushes upfield.
+  const shift = chasingLate(state, p.team) ? 0.55 : 0.35;
   const x = anchorX + (ball.x - anchorX) * shift;
   const y = anchorY + (ball.y - anchorY) * shift;
   return { x: clamp(x, PITCH.x + 30, PITCH.x + PITCH.width - 30), y: clamp(y, PITCH.y + 30, PITCH.y + PITCH.height - 30) };
@@ -32,7 +44,7 @@ function defensiveSpot(state, p) {
 function supportSpot(state, p) {
   const ball = state.ball;
   const dir = p.team === 0 ? 1 : -1;
-  const ahead = ball.x + dir * 150;
+  const ahead = ball.x + dir * (chasingLate(state, p.team) ? 210 : 150);
   const spread = p.anchor[1] < 0.5 ? -70 : 70;
   const x = clamp(p.homeX * 0.4 + ahead * 0.6, PITCH.x + 40, PITCH.x + PITCH.width - 40);
   const y = clamp(ball.y + spread * 0.6 + (p.homeY - ball.y) * 0.25, PITCH.y + 30, PITCH.y + PITCH.height - 30);
@@ -57,6 +69,7 @@ function decideGoalkeeper(state, p) {
   const ball = state.ball;
   const goal = defendGoalCentre(p.team);
   const cy = PITCH.y + PITCH.height / 2;
+  const tune = diff(state);
   // A keeper with the ball never dribbles upfield: roll it out to a teammate.
   if (ball.owner === p) {
     const mates = state.players.filter((q) => q.team === p.team && q.role !== 'GK');
@@ -72,9 +85,9 @@ function decideGoalkeeper(state, p) {
     }
     if (best) {
       const d = Math.hypot(best.x - p.x, best.y - p.y) || 1;
-      return { move: { x: 0, y: 0 }, sprint: false, pass: true, passDirection: { x: (best.x - p.x) / d, y: (best.y - p.y) / d } };
+      return { move: { x: 0, y: 0 }, sprint: false, pace: tune.pace, pass: true, passDirection: { x: (best.x - p.x) / d, y: (best.y - p.y) / d } };
     }
-    return { move: { x: 0, y: 0 }, sprint: false };
+    return { move: { x: 0, y: 0 }, sprint: false, pace: tune.pace };
   }
   // Stand on the line between the ball and the centre of the goal, a step out
   // — further out the closer the ball comes, to cut the angle down.
@@ -90,16 +103,16 @@ function decideGoalkeeper(state, p) {
   if (ball.status === BALL_FREE && Math.hypot(ball.vx, ball.vy) > 420) {
     const towardGoal = p.team === 0 ? ball.vx < 0 : ball.vx > 0;
     const predictedY =
-      ball.y + (ball.vy / Math.max(1, Math.abs(ball.vx))) * distToGoal + (state.random.next() - 0.5) * 90;
+      ball.y + (ball.vy / Math.max(1, Math.abs(ball.vx))) * distToGoal + (state.random.next() - 0.5) * tune.keeperError;
     const onTarget = Math.abs(predictedY - cy) < GOAL.mouth / 2 + 10;
-    if (towardGoal && onTarget && distToGoal < 520) {
+    if (towardGoal && onTarget && distToGoal < tune.diveDist) {
       const interceptY = clamp(predictedY, cy - GOAL.mouth - 20, cy + GOAL.mouth + 20);
       // A dive is a desperate lunge, not a sprint: the keeper covers less
       // ground than a runner, so a well-placed close shot beats him.
-      return { move: toTarget(p, goal.x + (p.team === 0 ? 14 : -14), interceptY, 2), sprint: false };
+      return { move: toTarget(p, goal.x + (p.team === 0 ? 14 : -14), interceptY, 2), sprint: false, pace: tune.pace };
     }
   }
-  return { move, sprint: false };
+  return { move, sprint: false, pace: tune.pace };
 }
 
 function decideCarrier(state, p, dt) {
@@ -108,11 +121,13 @@ function decideCarrier(state, p, dt) {
   const distToGoal = Math.hypot(goal.x - p.x, goal.y - p.y);
   const { dist: nearestDef } = nearestOpponent(state, p);
   const dirToGoal = { x: (goal.x - p.x) / distToGoal, y: (goal.y - p.y) / distToGoal };
+  const tune = diff(state);
+  const urgent = chasingLate(state, p.team);
 
   // In range with a sight of goal: hold the spot and take a touch, then
   // shoot — walking right up to the keeper before shooting makes every shot
   // a tap-in. Sometimes lay it off instead.
-  if (distToGoal < 340 && Math.abs(p.y - (PITCH.y + PITCH.height / 2)) < 180) {
+  if (distToGoal < tune.shootRange && Math.abs(p.y - (PITCH.y + PITCH.height / 2)) < 180) {
     p.shootDelay += dt;
     if (p.shootDelay > 0.35) {
       p.shootDelay = 0;
@@ -123,22 +138,22 @@ function decideCarrier(state, p, dt) {
       });
       if (openMate && state.random.next() < 0.3) {
         const d = Math.hypot(openMate.x - p.x, openMate.y - p.y) || 1;
-        return { move: dirToGoal, sprint: false, pass: true, passDirection: { x: (openMate.x - p.x) / d, y: (openMate.y - p.y) / d } };
+        return { move: dirToGoal, sprint: false, pace: tune.pace, pass: true, passDirection: { x: (openMate.x - p.x) / d, y: (openMate.y - p.y) / d } };
       }
       const power = clamp(1.15 - distToGoal / 420, 0.45, 1);
-      return { move: dirToGoal, sprint: false, shoot: true, shootPower: power };
+      return { move: dirToGoal, sprint: false, pace: tune.pace, shoot: true, shootPower: power };
     }
     // Hold the shooting spot: drift sideways, not closer, while the touch settles.
     const side = p.y < PITCH.y + PITCH.height / 2 ? 1 : -1;
-    return { move: { x: 0, y: side * 0.5 }, sprint: false };
+    return { move: { x: 0, y: side * 0.5 }, sprint: false, pace: tune.pace };
   }
   p.shootDelay = 0;
   // Pressed hard by a defender: in range, shoot now rather than lose it;
   // otherwise lay it off to a teammate upfield.
   if (nearestDef < 46) {
-    if (distToGoal < 340 && Math.abs(p.y - (PITCH.y + PITCH.height / 2)) < 180) {
+    if (distToGoal < tune.shootRange && Math.abs(p.y - (PITCH.y + PITCH.height / 2)) < 180) {
       const power = clamp(1.15 - distToGoal / 420, 0.45, 1);
-      return { move: dirToGoal, sprint: false, shoot: true, shootPower: power };
+      return { move: dirToGoal, sprint: false, pace: tune.pace, shoot: true, shootPower: power };
     }
     const mates = state.players.filter((q) => q.team === p.team && q !== p && q.role !== 'GK');
     let best = null;
@@ -154,7 +169,7 @@ function decideCarrier(state, p, dt) {
     }
     if (best) {
       const d = Math.hypot(best.x - p.x, best.y - p.y);
-      return { move: dirToGoal, sprint: false, pass: true, passDirection: { x: (best.x - p.x) / d, y: (best.y - p.y) / d } };
+      return { move: dirToGoal, sprint: false, pace: tune.pace, pass: true, passDirection: { x: (best.x - p.x) / d, y: (best.y - p.y) / d } };
     }
   }
   // Otherwise dribble at the goal, veering away from the nearest defender.
@@ -171,7 +186,7 @@ function decideCarrier(state, p, dt) {
     }
   }
   const len = Math.hypot(mx, my) || 1;
-  return { move: { x: mx / len, y: my / len }, sprint: distToGoal > 420 && p.stamina > 40 };
+  return { move: { x: mx / len, y: my / len }, sprint: urgent || (distToGoal > 420 && p.stamina > 40), pace: tune.pace };
 }
 
 /**
@@ -181,10 +196,11 @@ function decideCarrier(state, p, dt) {
 export function decideAi(state, p, dt) {
   void dt;
   const ball = state.ball;
+  const tune = diff(state);
   if (state.phase !== 'play') {
     // Dead ball: hold still if we have it, otherwise drift back to shape.
-    if (ball.owner === p) return { move: { x: 0, y: 0 }, sprint: false };
-    return { move: toTarget(p, p.homeX, p.homeY, 8), sprint: false };
+    if (ball.owner === p) return { move: { x: 0, y: 0 }, sprint: false, pace: tune.pace };
+    return { move: toTarget(p, p.homeX, p.homeY, 8), sprint: false, pace: tune.pace };
   }
   if (p.role === 'GK') return decideGoalkeeper(state, p);
   if (ball.owner === p) return decideCarrier(state, p, dt);
@@ -204,15 +220,15 @@ export function decideAi(state, p, dt) {
     }
     if (closest) {
       const sprint = Math.hypot(ball.vx, ball.vy) > 200 || p.stamina > 50;
-      return { move: toTarget(p, ball.x + ball.vx * 0.12, ball.y + ball.vy * 0.12, 4), sprint };
+      return { move: toTarget(p, ball.x + ball.vx * 0.12, ball.y + ball.vy * 0.12, 4), sprint, pace: tune.pace };
     }
     const spot = defensiveSpot(state, p);
-    return { move: toTarget(p, spot.x, spot.y, 8), sprint: false };
+    return { move: toTarget(p, spot.x, spot.y, 8), sprint: false, pace: tune.pace };
   }
 
   if (myTeamHasBall) {
     const spot = supportSpot(state, p);
-    return { move: toTarget(p, spot.x, spot.y, 10), sprint: false };
+    return { move: toTarget(p, spot.x, spot.y, 10), sprint: false, pace: tune.pace };
   }
 
   // Defending: the closest outfield player presses the carrier, the rest hold
@@ -235,8 +251,8 @@ export function decideAi(state, p, dt) {
     const target = second
       ? { x: carrier.x + (carrier.vx > 0 ? -30 : 30), y: carrier.y }
       : { x: carrier.x + carrier.vx * lead, y: carrier.y + carrier.vy * lead };
-    return { move: toTarget(p, target.x, target.y, 2), sprint: p.stamina > 30, hustle: true };
+    return { move: toTarget(p, target.x, target.y, 2), sprint: p.stamina > 30, hustle: true, pace: tune.pace };
   }
   const spot = defensiveSpot(state, p);
-  return { move: toTarget(p, spot.x, spot.y, 8), sprint: false };
+  return { move: toTarget(p, spot.x, spot.y, 8), sprint: false, pace: tune.pace };
 }
